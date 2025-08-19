@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AUGUSTA TRAINING</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="container">
+        <div id="loginSection" class="login-section">
+            <h1>🏋️ AUGUSTA TRAINING</h1>
+            <form id="loginForm" class="login-form">
+                <div class="form-group">
+                    <label for="email">Email:</label>
+                    <input type="email" id="email" name="email" required>
+                </div>
+                <div class="form-group">
+                    <label for="password">Password:</label>
+                    <input type="password" id="password" name="password" required>
+                </div>
+                <div class="form-group">
+                    <label for="id_sede">ID Sede:</label>
+                    <input type="text" id="id_sede" name="id_sede" required>
+                </div>
+                <button type="submit" class="login-btn">Accedi</button>
+            </form>
+            <div id="loginError" class="error-message" style="display: none;"></div>
+            <div id="loginLoading" class="loading" style="display: none;">
+                <div class="spinner"></div>
+                <span>Accesso in corso...</span>
+            </div>
+        </div>
+
+        <div id="workoutSection" class="workout-section" style="display: none;">
+            <div class="header">
+                <h1>Allenamento di Oggi</h1>
+                <button id="logoutBtn" class="logout-btn">Esci</button>
+            </div>
+            <div id="workoutContent" class="workout-content"></div>
+            <div id="workoutLoading" class="loading" style="display: none;">
+                <div class="spinner"></div>
+                <span>Caricamento allenamento...</span>
+            </div>
+            <div id="workoutError" class="error-message" style="display: none;"></div>
+            <div id="idSedeError" class="error-message" style="display: none;">
+                <p>ID Sede non valido. L'allenamento non può essere caricato.</p>
+                <div style="margin-top: 20px;">
+                    <button id="retryBtn" class="login-btn" style="margin-right: 10px;">Riprova con nuovo ID Sede</button>
+                    <button id="logoutFromErrorBtn" class="logout-btn">Esci</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="main.js"></script>
+    <script>
+        // =============================================================================
+        // App Configuration & State
+        // =============================================================================
+        const APP_CONFIG = {
+            SESSION_KEY: 'gym_session',
+            CREDENTIALS_KEY: 'gym_credentials',
+            SESSION_DURATION: 24 * 60 * 60 * 1000 // 24 hours
+        };
+
+        // =============================================================================
+        // Utility Functions
+        // =============================================================================
+        const $ = id => document.getElementById(id);
+        const show = element => element.style.display = element.dataset.display || 'block';
+        const hide = element => element.style.display = 'none';
+        const toggle = (showEl, hideEl) => { show(showEl); hide(hideEl); };
+
+        const clearSession = () => {
+            localStorage.removeItem(APP_CONFIG.SESSION_KEY);
+            localStorage.removeItem(APP_CONFIG.CREDENTIALS_KEY);
+        };
+
+        const saveSession = (sessionId, id_sede = null) => {
+            const session = {
+                sessionId,
+                expires: Date.now() + APP_CONFIG.SESSION_DURATION,
+                ...(id_sede && { id_sede })
+            };
+            localStorage.setItem(APP_CONFIG.SESSION_KEY, JSON.stringify(session));
+        };
+
+        const getSession = () => {
+            try {
+                const saved = localStorage.getItem(APP_CONFIG.SESSION_KEY);
+                return saved ? JSON.parse(saved) : null;
+            } catch (error) {
+                console.error('Error parsing session:', error);
+                clearSession();
+                return null;
+            }
+        };
+
+        // =============================================================================
+        // UI State Management
+        // =============================================================================
+        const UI = {
+            showLogin: () => toggle($('loginSection'), $('workoutSection')),
+            showWorkout: () => toggle($('workoutSection'), $('loginSection')),
+            
+            showLoading: section => show($(`${section}Loading`)),
+            hideLoading: section => hide($(`${section}Loading`)),
+            
+            showError: (section, message) => {
+                const errorDiv = $(`${section}Error`);
+                errorDiv.textContent = message;
+                show(errorDiv);
+            },
+            hideError: section => hide($(`${section}Error`)),
+            
+            hideAllErrors: () => {
+                hide($('loginError'));
+                hide($('workoutError')); 
+                hide($('idSedeError'));
+            }
+        };
+
+        // =============================================================================
+        // Workout Display
+        // =============================================================================
+        const displayWorkout = wod => {
+            const today = new Date().toLocaleDateString('it-IT', { 
+                weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' 
+            });
+
+            const formatWorkoutText = text => {
+                const lines = text.split('\n')
+                    .map(line => line.trim())
+                    .filter(line => line.length > 0);
+
+                return lines.map((line, i) => {
+                    if (i === 0) return `<strong>${line}</strong>`;
+                    
+                    // Count empty lines before this line in original text
+                    const originalLines = text.split('\n');
+                    let processedLines = 0, emptyCount = 0;
+                    
+                    for (let j = 0; j < originalLines.length && processedLines <= i; j++) {
+                        if (originalLines[j].trim().length > 0) {
+                            processedLines++;
+                            if (processedLines === i + 1) {
+                                let k = j - 1;
+                                while (k >= 0 && originalLines[k].trim().length === 0) {
+                                    emptyCount++;
+                                    k--;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    
+                    return emptyCount >= 3 ? `<br><strong>${line}</strong>` : line;
+                }).join('<br>');
+            };
+
+            $('workoutContent').innerHTML = `
+                <div class="workout-header">
+                    <h2>${today}</h2>
+                </div>
+                <div class="workout-text">${formatWorkoutText(wod)}</div>
+            `;
+        };
+
+        // =============================================================================
+        // Core App Logic
+        // =============================================================================
+        const loadTodaysWorkout = async (sessionId, id_sede) => {
+            UI.showLoading('workout');
+            UI.hideAllErrors();
+            
+            try {
+                const wod = await getWod(sessionId, id_sede);
+                displayWorkout(wod);
+                saveSession(sessionId, id_sede); // Save id_sede only after successful fetch
+            } catch (error) {
+                console.error('Error loading workout:', error);
+                show($('idSedeError'));
+                $('workoutContent').innerHTML = '';
+            } finally {
+                UI.hideLoading('workout');
+            }
+        };
+
+        const handleLogin = async (email, password, id_sede) => {
+            UI.showLoading('login');
+            UI.hideError('login');
+            
+            try {
+                const sessionId = await loginWithCredentials(email, password);
+                saveSession(sessionId); // Save session without id_sede initially
+                
+                UI.showWorkout();
+                await loadTodaysWorkout(sessionId, id_sede);
+            } catch (error) {
+                UI.showError('login', 'Credenziali non valide o errore di connessione. Riprova.');
+            } finally {
+                UI.hideLoading('login');
+            }
+        };
+
+        const handleLogout = () => {
+            clearSession();
+            UI.showLogin();
+        };
+
+        // =============================================================================
+        // Event Listeners
+        // =============================================================================
+        document.addEventListener('DOMContentLoaded', () => {
+            const session = getSession();
+            
+            if (session && session.expires > Date.now()) {
+                if (session.id_sede) {
+                    UI.showWorkout();
+                    loadTodaysWorkout(session.sessionId, session.id_sede);
+                } else {
+                    UI.showLogin();
+                }
+            } else {
+                clearSession();
+                UI.showLogin();
+            }
+        });
+
+        $('loginForm').addEventListener('submit', async e => {
+            e.preventDefault();
+            const formData = new FormData(e.target);
+            await handleLogin(
+                formData.get('email'),
+                formData.get('password'), 
+                formData.get('id_sede')
+            );
+        });
+
+        // Logout event handlers
+        ['logoutBtn', 'logoutFromErrorBtn'].forEach(id => 
+            $(id).addEventListener('click', handleLogout)
+        );
+
+        $('retryBtn').addEventListener('click', UI.showLogin);
+    </script>
+</body>
+</html>
